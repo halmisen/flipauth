@@ -175,8 +175,12 @@ with state() as data:
     elif args == ['api', 'snapshot']:
         print(json.dumps({'result': {'snapshot': {'panes': [
             {'pane_id': p, 'agent_status': 'working' if panes[p].get('status') in {'working', 'task_modal'} else 'idle'}
-            for p in panes
-        ]}}}))
+            for p in panes if p not in data.get('ghost_panes', [])
+        ] + [{'pane_id': p, 'agent_status': 'unknown'} for p in data.get('ghost_panes', [])]}}}))
+    elif args[:3] == ['pane', 'process-info', '--pane'] and args[3] in data.get('ghost_panes', []):
+        # Like Herdr for a listed pane without a live terminal (failed restore).
+        print(json.dumps({'error': {'code': 'pane_not_found', 'message': 'pane not found'}}))
+        sys.exit(1)
     elif args[:3] == ['pane', 'process-info', '--pane'] and args[3] in panes:
         row = panes[args[3]]
         live = row.get('pid') and alive(row['pid'])
@@ -581,6 +585,24 @@ class ShortCommands(unittest.TestCase):
         events=self.state()['events']
         self.assertIn(['exited','a','ctrl+c'],events)
         self.assertEqual(self.record(second)['home'],str(second))
+
+    def test_listed_pane_without_terminal_does_not_block_switch(self):
+        first,second=self.setup_accounts()
+        with self.locked_state() as data: data['ghost_panes']=['dead']
+        old=self.start('a','codex',first)
+        self.short('cod','secondary')
+        self.assertEqual(old.wait(timeout=3),0)
+        self.assertEqual(self.receipt()['state'],'exec-admitted')
+
+    def test_cli_whose_pane_vanishes_is_still_refused_untouched(self):
+        first,_=self.setup_accounts()
+        old=self.start('a','codex',first)
+        with self.locked_state() as data: data['ghost_panes']=['a']
+        result=self.short('cod','secondary',ok=False)
+        self.assertIn('outside Herdr',result.stderr)
+        self.assertIsNone(old.poll())
+        self.assertFalse(any(e[0] in {'exited','send-keys'} for e in self.state()['events']))
+        old.kill(); old.wait()
 
     def test_failed_stop_receipt_records_each_actual_outcome(self):
         first,second=self.setup_accounts()

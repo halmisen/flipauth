@@ -66,7 +66,8 @@ class Herdr:
     def __init__(self):
         self.binary = os.environ.get("FLIPAUTH_HERDR_BIN", "herdr")
 
-    def call(self, session, *arguments):
+    def call(self, session, *arguments, missing=None):
+        """Run one Herdr command. With `missing`, a pane_not_found error returns it instead."""
         command = [self.binary] + (["--session", session] if session is not None else [])
         try:
             result = subprocess.run([*command, *arguments], capture_output=True, text=True,
@@ -74,14 +75,26 @@ class Herdr:
         except (OSError, subprocess.TimeoutExpired):
             accounts.refuse("Herdr unavailable; Codex CLIs left untouched")
         if result.returncode:
-            accounts.refuse("Herdr command failed; inspect receipt before retrying")
+            try:
+                code = (json.loads(result.stdout or result.stderr).get("error") or {}).get("code")
+            except (ValueError, AttributeError):
+                code = None
+            if missing is not None and code == "pane_not_found":
+                return missing
+            accounts.refuse("Herdr command failed (%s: %s); inspect receipt before retrying"
+                            % (" ".join(arguments[:2]), code or "exit %d" % result.returncode))
         try:
             return json.loads(result.stdout) if result.stdout.strip() else {}
         except ValueError:
             accounts.refuse("Herdr returned unreadable output; inspect receipt before retrying")
 
     def foreground(self, session, pane):
-        info = self.call(session, "pane", "process-info", "--pane", pane)["result"]["process_info"]
+        # A pane listed in the snapshot can have no live terminal (e.g. a failed restore whose
+        # saved cwd was deleted) or close right after the snapshot: it holds no process.
+        reply = self.call(session, "pane", "process-info", "--pane", pane, missing={})
+        if not reply:
+            return set()
+        info = reply["result"]["process_info"]
         return {row.get("pid") for row in info.get("foreground_processes", [])}
 
     def locate(self, pids):
